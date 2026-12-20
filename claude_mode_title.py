@@ -1,4 +1,5 @@
 import ctypes
+import re
 import sys
 import time
 
@@ -11,6 +12,7 @@ WM_SETTEXT = 0x000C
 # The app currently names its two tabs "Claude" (chat) and "Code".
 MODES = {"Claude": "Chat", "Chat": "Chat", "Cowork": "Cowork", "Code": "Code"}
 TAB_TYPES = ("TabItem", "RadioButton")
+MODE_SUFFIX = re.compile(r"\s*\[(?:%s)\]$" % "|".join(set(MODES.values())))
 POLL_FOCUSED = 2   # seconds between checks while Claude is focused
 POLL_IDLE = 5      # seconds between checks otherwise
 
@@ -74,8 +76,22 @@ def detect_mode(win):
     return None
 
 
+def title_for(current, mode):
+    """Keep the app's own title and put the mode at the end, replacing any old one."""
+    return f"{MODE_SUFFIX.sub('', current) or 'Claude'} [{mode}]"
+
+
 def set_title(win, title):
     user32.SendMessageW(win.handle, WM_SETTEXT, 0, title)
+
+
+def update_title(win):
+    mode = detect_mode(win)
+    if mode:
+        current = win.window_text()
+        want = title_for(current, mode)
+        if current != want:
+            set_title(win, want)
 
 
 def dump():
@@ -98,11 +114,7 @@ def main():
     while True:
         win = foreground_claude()
         if win:
-            mode = detect_mode(win)
-            if mode:
-                want = f"Claude [{mode}]"
-                if win.window_text() != want:
-                    set_title(win, want)
+            update_title(win)
             time.sleep(POLL_FOCUSED)
         else:
             time.sleep(POLL_IDLE)

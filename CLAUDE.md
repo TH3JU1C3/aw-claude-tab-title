@@ -1,8 +1,8 @@
 # Claude mode title
 
-A small Windows background script that puts the Claude desktop app's active tab in its window title: `Claude [Chat]` or `Claude [Code]`. ActivityWatcher categorises time by app name and window title, so this lets it separate chat use from coding.
+A small Windows background script that puts the Claude desktop app's active tab at the end of its window title, keeping the app's own text: `My session — Claude [Code]` or `Claude [Chat]`. ActivityWatcher categorises time by app name and window title, so this lets it separate chat use from coding.
 
-Everything is in `claude_mode_title.py`.
+The script is `claude_mode_title.py`; its tests are in `test_claude_mode_title.py`.
 
 ## Commands
 
@@ -14,11 +14,14 @@ py -m venv .venv
 # Run (Ctrl+C to stop)
 .venv\Scripts\python.exe claude_mode_title.py
 
+# Test
+.venv\Scripts\python.exe -m unittest -v
+
 # Diagnose: focus the Claude window within 5 seconds
 .venv\Scripts\python.exe claude_mode_title.py --dump
 ```
 
-There is no automated test suite. Check changes by running the script and switching tabs in both directions (Chat -> Code -> Chat).
+Most tests use fake controls. One reads the real Claude window (read-only, skipped if Claude isn't running) and fails if an app update renames the tabs. No test switches tabs in the real app, so check that by hand: Chat -> Code -> Chat.
 
 ## How it works
 
