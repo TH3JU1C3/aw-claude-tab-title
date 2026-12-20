@@ -21,13 +21,14 @@ py -m venv .venv
 .venv\Scripts\python.exe claude_mode_title.py --dump
 ```
 
-Most tests use fake controls. One reads the real Claude window (read-only, skipped if Claude isn't running) and fails if an app update renames the tabs. No test switches tabs in the real app, so check that by hand: Chat -> Code -> Chat.
+Most tests use fake controls. The event tests use real Windows events from a throwaway window. One reads the real Claude window (read-only, skipped if Claude isn't running) and fails if an app update renames the tabs. No test switches tabs in the real app, so check that by hand: Chat -> Code -> Chat.
 
 ## How it works
 
-1. Poll the foreground window, and carry on only if it belongs to `claude.exe`.
-2. Find the tab controls through Windows UI Automation and see which one is selected.
-3. Set the title with `WM_SETTEXT` if it isn't already right.
+1. `Watcher` waits for Windows events (`SetWinEventHook`): focus changes everywhere, plus title, selection and state changes in Claude's process while it is focused. Each one triggers a check, and a backup check runs every `BACKUP_INTERVAL` seconds in case an event is missed.
+2. A check carries on only if the foreground window belongs to `claude.exe`.
+3. Find the tab controls through Windows UI Automation and see which one is selected.
+4. Set the title with `WM_SETTEXT` if it isn't already right.
 
 ## Things to know
 
@@ -35,6 +36,8 @@ Most tests use fake controls. One reads the real Claude window (read-only, skipp
 - If no tab is detected as selected, the title is left alone, so a missing name shows up as a title stuck on the previous mode. Run `--dump` first: it should list every tab, with exactly one `selected = True`.
 - `--dump` only prints names already in `MODES`. To find a renamed tab, list all RadioButton/TabItem controls instead.
 - `TAB_TYPES` is deliberately narrow, so that other controls named "Claude" or "Code" don't match.
-- The app sets its own titles too (e.g. the session name), so the title has to be checked on every poll, not only when the mode changes.
+- The app sets its own titles too (e.g. the session name), so the title has to be checked whenever it changes, not only when the mode does.
+- Event callbacks must only schedule a check, never run one: Windows can deliver events in the middle of a check. They also need the message loop in `Watcher.step` to arrive at all.
+- Page content can fire many state events, so checks from those are limited by `CONTENT_THROTTLE`.
 - Walking the UI tree is the expensive part. Keep the tab cache and the foreground-only check so the script stays light.
 - Don't patch the app itself (`app.asar`): updates would overwrite the change.

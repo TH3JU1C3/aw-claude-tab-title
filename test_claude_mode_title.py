@@ -1,4 +1,6 @@
 """Run with: .venv\\Scripts\\python.exe -m unittest -v"""
+import os
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -105,6 +107,82 @@ class UpdateTitle(unittest.TestCase):
         m._tab_cache["Code"].selected = False
         m.update_title(self.win)
         self.assertEqual(self.win.title, "Claude [Chat]")
+
+
+class Events(unittest.TestCase):
+    """Real Windows events from a throwaway window standing in for Claude."""
+
+    def setUp(self):
+        m._tab_cache = {}
+        self.handle = win32gui.CreateWindow("STATIC", "Claude", 0, 0, 0, 0, 0, 0, 0, 0, None)
+        self.addCleanup(win32gui.DestroyWindow, self.handle)
+        self.win = FakeWindow()
+        self.win.handle = self.handle
+        self.win.window_text = lambda: win32gui.GetWindowText(self.handle)
+        self.win.process_id = os.getpid
+        self.win.select("Code")
+        self.foreground = self.win
+        # A long backup interval, so only events can explain a fast reaction.
+        for name, value in (("foreground_claude", lambda: self.foreground),
+                            ("BACKUP_INTERVAL", 60)):
+            patcher = mock.patch.object(m, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.watcher = m.Watcher()
+        self.addCleanup(self.watcher.close)
+        self.watcher.step()
+
+    def wait_for_title(self, want, timeout=2):
+        start = time.monotonic()
+        while win32gui.GetWindowText(self.handle) != want:
+            if time.monotonic() - start > timeout:
+                self.fail(f"title is {win32gui.GetWindowText(self.handle)!r}, not {want!r}")
+            self.watcher.step(max_wait=0.05)
+
+    def notify(self, event, obj=-4):  # -4: window content
+        m.user32.NotifyWinEvent(event, self.handle, obj, 0)
+
+    def test_title_change_is_corrected(self):
+        self.assertEqual(win32gui.GetWindowText(self.handle), "Claude [Code]")
+        win32gui.SetWindowText(self.handle, "Another session — Claude")
+        self.wait_for_title("Another session — Claude [Code]")
+
+    def test_tab_change_is_noticed(self):
+        for event in (m.EVENT_OBJECT_SELECTION, m.EVENT_OBJECT_STATECHANGE):
+            for mode in ("Chat", "Code"):
+                with self.subTest(event=hex(event), mode=mode):
+                    self.win.select(mode)
+                    self.notify(event)
+                    self.wait_for_title(f"Claude [{mode}]")
+
+    def test_focus_change_is_noticed(self):
+        self.foreground = None
+        self.watcher.check()
+        win32gui.SetWindowText(self.handle, "Claude")
+        self.foreground = self.win
+        self.notify(m.EVENT_SYSTEM_FOREGROUND, m.OBJID_WINDOW)
+        self.wait_for_title("Claude [Code]")
+
+    def test_claude_events_are_ignored_while_unfocused(self):
+        self.foreground = None
+        self.watcher.check()
+        self.assertEqual(self.watcher.pid, None)
+        self.assertEqual(self.watcher.app_hooks, [])
+
+    def test_bursts_of_content_events_are_throttled(self):
+        with mock.patch.object(m, "update_title") as update:
+            end = time.monotonic() + 1
+            while time.monotonic() < end:
+                self.notify(m.EVENT_OBJECT_STATECHANGE)
+                self.watcher.step(max_wait=0.005)
+        self.assertGreaterEqual(update.call_count, 2)
+        self.assertLessEqual(update.call_count, 1 / m.CONTENT_THROTTLE + 2)
+
+    def test_backup_check_runs_without_events(self):
+        with mock.patch.object(m, "BACKUP_INTERVAL", 0.1):
+            self.watcher.check()
+            self.win.select("Chat")
+            self.wait_for_title("Claude [Chat]")
 
 
 class RealWindows(unittest.TestCase):

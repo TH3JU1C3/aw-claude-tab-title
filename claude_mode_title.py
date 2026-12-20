@@ -2,8 +2,10 @@ import ctypes
 import re
 import sys
 import time
+from ctypes import wintypes
 
 import psutil
+from comtypes import COMError
 from pywinauto.controls.uiawrapper import UIAWrapper
 from pywinauto.uia_element_info import UIAElementInfo
 
@@ -13,14 +15,44 @@ WM_SETTEXT = 0x000C
 MODES = {"Claude": "Chat", "Chat": "Chat", "Cowork": "Cowork", "Code": "Code"}
 TAB_TYPES = ("TabItem", "RadioButton")
 MODE_SUFFIX = re.compile(r"\s*\[(?:%s)\]$" % "|".join(set(MODES.values())))
-POLL_FOCUSED = 2   # seconds between checks while Claude is focused
-POLL_IDLE = 5      # seconds between checks otherwise
+BACKUP_INTERVAL = 2      # seconds between checks when no event arrives
+CONTENT_THROTTLE = 0.25  # minimum seconds between checks caused by page content
 
-user32 = ctypes.windll.user32
+EVENT_SYSTEM_FOREGROUND = 0x0003
+EVENT_OBJECT_SELECTION = 0x8006
+EVENT_OBJECT_STATECHANGE = 0x800A
+EVENT_OBJECT_NAMECHANGE = 0x800C
+# Events hooked only in Claude's own process, and only while it is focused.
+APP_EVENTS = (EVENT_OBJECT_SELECTION, EVENT_OBJECT_STATECHANGE, EVENT_OBJECT_NAMECHANGE)
+OBJID_WINDOW = 0
+WINEVENT_OUTOFCONTEXT = 0
+QS_ALLINPUT = 0x04FF
+MWMO_INPUTAVAILABLE = 0x0004
+PM_REMOVE = 1
+
+WinEventProc = ctypes.WINFUNCTYPE(
+    None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+    wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+
+# A private instance, so these signatures don't affect other libraries.
+user32 = ctypes.WinDLL("user32")
 user32.GetForegroundWindow.restype = ctypes.c_void_p
 user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint,
                                 ctypes.c_size_t, ctypes.c_wchar_p]
 user32.SendMessageW.restype = ctypes.c_ssize_t
+user32.SetWinEventHook.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE,
+                                   WinEventProc, wintypes.DWORD, wintypes.DWORD,
+                                   wintypes.DWORD]
+user32.SetWinEventHook.restype = wintypes.HANDLE
+user32.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+user32.NotifyWinEvent.argtypes = [wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+                                  wintypes.LONG]
+user32.MsgWaitForMultipleObjectsEx.argtypes = [wintypes.DWORD, ctypes.c_void_p,
+                                               wintypes.DWORD, wintypes.DWORD,
+                                               wintypes.DWORD]
+user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND,
+                                wintypes.UINT, wintypes.UINT, wintypes.UINT]
+user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
 
 _tab_cache = {}
 
@@ -94,6 +126,69 @@ def update_title(win):
             set_title(win, want)
 
 
+class Watcher:
+    """Checks the title when Windows reports a relevant change, or every
+    BACKUP_INTERVAL seconds if it reports nothing."""
+
+    def __init__(self):
+        self.pid = None
+        self.app_hooks = []
+        self.last = 0.0
+        self.due = 0.0  # when the next check should run
+        self._callback = WinEventProc(self._on_event)  # must outlive the hooks
+        self._focus_hook = self._hook(EVENT_SYSTEM_FOREGROUND)
+
+    def _hook(self, event, pid=0):
+        handle = user32.SetWinEventHook(event, event, None, self._callback, pid, 0,
+                                        WINEVENT_OUTOFCONTEXT)
+        if not handle:
+            raise OSError(f"SetWinEventHook failed for event {event:#x}")
+        return handle
+
+    def _on_event(self, hook, event, hwnd, obj, child, thread, ms):
+        # Only schedule here: Windows can deliver events in the middle of a check.
+        now = time.monotonic()
+        if event in (EVENT_OBJECT_SELECTION, EVENT_OBJECT_STATECHANGE):
+            self.due = min(self.due, max(now, self.last + CONTENT_THROTTLE))
+        elif obj == OBJID_WINDOW:
+            self.due = now
+
+    def _follow(self, pid):
+        """Listen to this process's events; None stops listening."""
+        if pid == self.pid:
+            return
+        for handle in self.app_hooks:
+            user32.UnhookWinEvent(handle)
+        self.app_hooks = [self._hook(event, pid) for event in APP_EVENTS] if pid else []
+        self.pid = pid
+
+    def check(self):
+        self.last = time.monotonic()
+        self.due = self.last + BACKUP_INTERVAL
+        win = foreground_claude()
+        try:
+            self._follow(win.process_id() if win else None)
+            if win:
+                update_title(win)
+        except COMError:
+            pass  # the window closed or changed mid-check; the next check retries
+
+    def step(self, max_wait=BACKUP_INTERVAL):
+        """Wait for an event or the next due check, then check if one is due."""
+        wait = min(max(self.due - time.monotonic(), 0), max_wait)
+        user32.MsgWaitForMultipleObjectsEx(0, None, int(wait * 1000) + 1,
+                                           QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        msg = wintypes.MSG()
+        while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
+            user32.DispatchMessageW(ctypes.byref(msg))
+        if time.monotonic() >= self.due:
+            self.check()
+
+    def close(self):
+        self._follow(None)
+        user32.UnhookWinEvent(self._focus_hook)
+
+
 def dump():
     print("Switch to the Claude window now (5 seconds)...")
     time.sleep(5)
@@ -111,13 +206,14 @@ def dump():
 
 
 def main():
-    while True:
-        win = foreground_claude()
-        if win:
-            update_title(win)
-            time.sleep(POLL_FOCUSED)
-        else:
-            time.sleep(POLL_IDLE)
+    watcher = Watcher()
+    try:
+        while True:
+            watcher.step()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        watcher.close()
 
 
 if __name__ == "__main__":
