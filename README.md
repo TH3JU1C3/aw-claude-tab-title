@@ -2,6 +2,10 @@
 
 Shows whether the Claude desktop app is in Chat or Code in its window title, so [ActivityWatch](https://activitywatch.net) can track them separately. Windows only.
 
+![ActivityWatch timeline with Claude time split into Chat and Code](docs/timeline.png)
+
+*Claude time in ActivityWatch, coloured with two [category rules](#add-category-rules): purple is Code, yellow is Chat.*
+
 ActivityWatch sorts your time by app name and window title, but Claude's title doesn't say which tab you're in. This small background program adds it to the end:
 
 | Before | After |
