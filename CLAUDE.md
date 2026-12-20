@@ -32,9 +32,18 @@ Most tests use fake controls. The event tests use real Windows events from a thr
 
 ## Packaging
 
-`pyproject.toml` builds `aw-claude-tab-title.exe`, a program with no console window. ActivityWatch's tray app (aw-qt) can start any `aw-*` program it finds on PATH, and lists the ones to start in `autostart_modules` in `aw-qt.toml`. Renaming the program breaks that setting for users.
+Users download a single `aw-claude-tab-title.exe` from the GitHub release and put it next to `aw-qt.exe`. Build it into `dist/` (pyinstaller must be installed in `.venv`):
 
-aw-qt stops modules by terminating the process, so no cleanup code runs. The `.exe` is a launcher with Python as a child process; check that both exit when the launcher is terminated. `--dump` needs a console, so run it through `python.exe`.
+```powershell
+.venv\Scripts\pyinstaller --onefile --windowed --name aw-claude-tab-title --add-data "LICENSE;aw-claude-tab-title" aw_claude_tab_title.py
+```
+
+- The README links to `releases/latest/download/aw-claude-tab-title.exe`, so every release must include a file with exactly that name.
+- ActivityWatch's tray app (aw-qt) finds `aw-*` programs in its own folder and on PATH, and saves the ones ticked in its Modules menu to `autostart_modules` in `aw-qt.toml`. Renaming the program breaks that for users.
+- aw-qt stops modules by terminating the process, so no cleanup code runs. The single-file `.exe` is a launcher with the program as its child, so the program exits when the launcher goes away, and deletes unpacked `_MEI*` folders left by earlier runs. The bundled `aw-claude-tab-title` folder (from `--add-data`) marks which of those are ours.
+- After changing any of this, start the `.exe`, terminate the launcher, and check that both processes exit.
+- The `.exe` has no console, so `--dump` shows a message box there.
+- `pyproject.toml` also supports installing with pip.
 
 ## Things to know
 

@@ -1,14 +1,17 @@
 import ctypes
 import re
+import shutil
 import sys
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 import psutil
 from comtypes import COMError
 from pywinauto.controls.uiawrapper import UIAWrapper
 from pywinauto.uia_element_info import UIAElementInfo
 
+APP_NAME = "aw-claude-tab-title"
 WM_SETTEXT = 0x000C
 # Tab name in the app -> label used in the window title.
 # The app currently names its two tabs "Claude" (chat) and "Code".
@@ -190,25 +193,56 @@ class Watcher:
 
 
 def dump():
-    print("Switch to the Claude window now (5 seconds)...")
+    if sys.stdout:
+        print("Switch to the Claude window now (5 seconds)...")
     time.sleep(5)
-    win = foreground_claude()
+    report = "\n".join(describe_tabs(foreground_claude()))
+    if sys.stdout:
+        print(report)
+    else:  # the .exe has no console
+        user32.MessageBoxW(None, report, APP_NAME, 0)
+
+
+def describe_tabs(win):
     if not win:
-        print("Foreground window is not claude.exe")
-        return
+        return ["Foreground window is not claude.exe"]
+    lines = []
     for c in win.descendants():
         try:
             info = c.element_info
             if info.name in MODES and info.control_type in TAB_TYPES:
-                print(info.control_type, repr(info.name), "selected =", is_selected(c))
+                lines.append(f"{info.control_type} {info.name!r} selected = {is_selected(c)}")
         except Exception:
             pass
+    return lines or ["No tabs found"]
+
+
+def remove_old_unpacks(current):
+    """The single-file .exe unpacks itself to a temporary folder, which it can't
+    delete if it is force-stopped. Remove any left by earlier runs."""
+    for folder in current.parent.glob("_MEI*"):
+        if folder == current or not (folder / APP_NAME).is_dir():
+            continue  # in use by us, or belongs to another program
+        try:
+            if time.time() - folder.stat().st_mtime < 60:
+                continue  # another copy may still be starting
+            # Windows refuses this while a running copy is using the folder.
+            unused = folder.rename(folder.with_name(folder.name + "_old"))
+        except OSError:
+            continue
+        shutil.rmtree(unused, ignore_errors=True)
 
 
 def run():
+    launcher = None
+    if getattr(sys, "frozen", False):
+        # The .exe is a launcher with this program as its child. ActivityWatch
+        # force-stops only the launcher, so stop when it goes away.
+        launcher = psutil.Process().parent()
+        remove_old_unpacks(Path(sys._MEIPASS))
     watcher = Watcher()
     try:
-        while True:
+        while launcher is None or launcher.is_running():
             watcher.step()
     except KeyboardInterrupt:
         pass

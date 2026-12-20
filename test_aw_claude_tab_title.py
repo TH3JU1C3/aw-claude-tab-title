@@ -1,7 +1,9 @@
 """Run with: .venv\\Scripts\\python.exe -m unittest -v"""
 import os
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -183,6 +185,37 @@ class Events(unittest.TestCase):
             self.watcher.check()
             self.win.select("Chat")
             self.wait_for_title("Claude [Chat]")
+
+
+class SingleFileExe(unittest.TestCase):
+    def test_only_our_old_unused_folders_are_removed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            old = time.time() - 3600
+            for name, ours, mtime in (("_MEI1", True, old), ("_MEI2", True, old),
+                                      ("_MEI3", False, old), ("_MEI4", True, None),
+                                      ("_MEI5", True, old)):
+                (temp / name / (m.APP_NAME if ours else "other")).mkdir(parents=True)
+                (temp / name / "file.txt").write_text("x")
+                if mtime:
+                    os.utime(temp / name, (mtime, mtime))
+            with open(temp / "_MEI5" / "file.txt"):  # in use
+                m.remove_old_unpacks(temp / "_MEI1")
+            # Kept: current, another program's, just started, in use.
+            self.assertEqual(sorted(p.name for p in temp.iterdir()),
+                             ["_MEI1", "_MEI3", "_MEI4", "_MEI5"])
+
+    def test_stops_when_the_launcher_goes_away(self):
+        launcher = mock.Mock(**{"is_running.side_effect": [True, True, False]})
+        with mock.patch.object(m.sys, "frozen", True, create=True), \
+                mock.patch.object(m.sys, "_MEIPASS", tempfile.gettempdir(), create=True), \
+                mock.patch.object(m, "remove_old_unpacks"), \
+                mock.patch.object(m.psutil, "Process") as process, \
+                mock.patch.object(m, "Watcher") as watcher:
+            process.return_value.parent.return_value = launcher
+            m.run()
+        self.assertEqual(watcher.return_value.step.call_count, 2)
+        watcher.return_value.close.assert_called_once()
 
 
 class RealWindows(unittest.TestCase):
