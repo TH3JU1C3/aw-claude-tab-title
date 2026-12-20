@@ -205,7 +205,7 @@ def dump():
             pass
 
 
-def main():
+def run():
     watcher = Watcher()
     try:
         while True:
@@ -216,5 +216,9 @@ def main():
         watcher.close()
 
 
+def main():
+    dump() if "--dump" in sys.argv else run()
+
+
 if __name__ == "__main__":
-    dump() if "--dump" in sys.argv else main()
+    main()

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aw-claude-tab-title"
+version = "0.1.0"
+description = "Shows whether the Claude desktop app is in Chat or Code in its window title, so ActivityWatch can track them separately (Windows)"
+requires-python = ">=3.10"
+dependencies = [
+    "comtypes; sys_platform == 'win32'",
+    "psutil",
+    "pywinauto; sys_platform == 'win32'",
+]
+classifiers = ["Operating System :: Microsoft :: Windows"]
+
+# ActivityWatch finds modules by their "aw-" program name. A GUI script has no
+# console window, so nothing pops up when ActivityWatch starts it.
+[project.gui-scripts]
+aw-claude-tab-title = "aw_claude_tab_title:main"
+
+[tool.setuptools]
+py-modules = ["aw_claude_tab_title"]

@@ -1,24 +1,24 @@
-# Claude mode title
+# aw-claude-tab-title
 
-A small Windows background script that puts the Claude desktop app's active tab at the end of its window title, keeping the app's own text: `My session — Claude [Code]` or `Claude [Chat]`. ActivityWatcher categorises time by app name and window title, so this lets it separate chat use from coding.
+A small Windows background script that puts the Claude desktop app's active tab at the end of its window title, keeping the app's own text: `My session — Claude [Code]` or `Claude [Chat]`. ActivityWatch categorises time by app name and window title, so this lets it separate chat use from coding.
 
-The script is `claude_mode_title.py`; its tests are in `test_claude_mode_title.py`.
+The script is `aw_claude_tab_title.py`; its tests are in `test_aw_claude_tab_title.py`.
 
 ## Commands
 
 ```powershell
 # Setup
 py -m venv .venv
-.venv\Scripts\pip install pywinauto psutil
+.venv\Scripts\pip install -e .
 
 # Run (Ctrl+C to stop)
-.venv\Scripts\python.exe claude_mode_title.py
+.venv\Scripts\python.exe aw_claude_tab_title.py
 
 # Test
 .venv\Scripts\python.exe -m unittest -v
 
 # Diagnose: focus the Claude window within 5 seconds
-.venv\Scripts\python.exe claude_mode_title.py --dump
+.venv\Scripts\python.exe aw_claude_tab_title.py --dump
 ```
 
 Most tests use fake controls. The event tests use real Windows events from a throwaway window. One reads the real Claude window (read-only, skipped if Claude isn't running) and fails if an app update renames the tabs. No test switches tabs in the real app, so check that by hand: Chat -> Code -> Chat.
@@ -29,6 +29,12 @@ Most tests use fake controls. The event tests use real Windows events from a thr
 2. A check carries on only if the foreground window belongs to `claude.exe`.
 3. Find the tab controls through Windows UI Automation and see which one is selected.
 4. Set the title with `WM_SETTEXT` if it isn't already right.
+
+## Packaging
+
+`pyproject.toml` builds `aw-claude-tab-title.exe`, a program with no console window. ActivityWatch's tray app (aw-qt) can start any `aw-*` program it finds on PATH, and lists the ones to start in `autostart_modules` in `aw-qt.toml`. Renaming the program breaks that setting for users.
+
+aw-qt stops modules by terminating the process, so no cleanup code runs. The `.exe` is a launcher with Python as a child process; check that both exit when the launcher is terminated. `--dump` needs a console, so run it through `python.exe`.
 
 ## Things to know
 

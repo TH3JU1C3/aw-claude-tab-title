@@ -9,7 +9,7 @@ import psutil
 import win32gui
 from pywinauto import Desktop
 
-import claude_mode_title as m
+import aw_claude_tab_title as m
 
 
 class FakeControl:
