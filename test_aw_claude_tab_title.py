@@ -1,4 +1,5 @@
 """Run with: .venv\\Scripts\\python.exe -m unittest -v"""
+import itertools
 import os
 import tempfile
 import time
@@ -8,15 +9,19 @@ from types import SimpleNamespace
 from unittest import mock
 
 import psutil
+import win32con
 import win32gui
 from pywinauto import Desktop
+from pywinauto.controls.uiawrapper import UIAWrapper
+from pywinauto.uia_element_info import UIAElementInfo
 
 import aw_claude_tab_title as m
 
 
 class FakeControl:
     def __init__(self, name, selected=False, control_type="RadioButton"):
-        self.element_info = SimpleNamespace(name=name, control_type=control_type)
+        self.element_info = SimpleNamespace(name=name, control_type=control_type,
+                                            control=self)
         self.selected = selected
 
     def is_selected(self):
@@ -33,6 +38,7 @@ class FakeWindow:
         self.code = FakeControl("Code")
         self.others = []
         self.walks = 0
+        self.element_info = SimpleNamespace(descendants=self.descendants)
 
     def select(self, mode):
         self.chat.selected = mode == "Chat"
@@ -40,10 +46,16 @@ class FakeWindow:
 
     def descendants(self):
         self.walks += 1
-        return [self.chat, self.code, *self.others]
+        return [c.element_info for c in (self.chat, self.code, *self.others)]
 
     def window_text(self):
         return self.title
+
+
+def use_fake_controls(test):
+    patcher = mock.patch.object(m, "UIAWrapper", lambda info: info.control)
+    patcher.start()
+    test.addCleanup(patcher.stop)
 
 
 class TitleFor(unittest.TestCase):
@@ -65,6 +77,7 @@ class UpdateTitle(unittest.TestCase):
     def setUp(self):
         m._tab_cache = {}
         self.win = FakeWindow()
+        use_fake_controls(self)
         patcher = mock.patch.object(
             m, "set_title", side_effect=lambda w, t: setattr(w, "title", t))
         self.set_title = patcher.start()
@@ -119,6 +132,7 @@ class Events(unittest.TestCase):
         self.handle = win32gui.CreateWindow("STATIC", "Claude", 0, 0, 0, 0, 0, 0, 0, 0, None)
         self.addCleanup(win32gui.DestroyWindow, self.handle)
         self.win = FakeWindow()
+        use_fake_controls(self)
         self.win.handle = self.handle
         self.win.window_text = lambda: win32gui.GetWindowText(self.handle)
         self.win.process_id = os.getpid
@@ -216,6 +230,37 @@ class SingleFileExe(unittest.TestCase):
             m.run()
         self.assertEqual(watcher.return_value.step.call_count, 2)
         watcher.return_value.close.assert_called_once()
+
+
+class ClosingWindow(unittest.TestCase):
+    """Closing Claude can remove its controls in the middle of a check."""
+
+    def setUp(self):
+        m._tab_cache = {}
+
+    def test_control_vanishing_during_the_search(self):
+        handle = win32gui.CreateWindow("STATIC", "Claude", 0, 0, 0, 100, 100, 0, 0, 0, None)
+        self.addCleanup(win32gui.DestroyWindow, handle)
+        win32gui.CreateWindow("BUTTON", "Code", win32con.WS_CHILD | win32con.WS_VISIBLE,
+                              0, 0, 50, 20, handle, 0, 0, None)
+        win = UIAWrapper(UIAElementInfo(handle))
+        self.assertTrue(win.element_info.descendants(), "the button should be found")
+        # pywinauto reads the type twice; a control that is gone has the type None.
+        with mock.patch.object(UIAElementInfo, "control_type", new_callable=mock.PropertyMock,
+                               side_effect=itertools.cycle(["RadioButton", None])):
+            m.update_title(win)
+        self.assertEqual(win32gui.GetWindowText(handle), "Claude")
+
+    def test_failed_check_does_not_stop_the_watcher(self):
+        win = FakeWindow()
+        win.process_id = os.getpid
+        with mock.patch.object(m, "foreground_claude", return_value=win):
+            watcher = m.Watcher()
+            self.addCleanup(watcher.close)
+            for error in (KeyError(None), ValueError("NULL COM pointer access")):
+                with self.subTest(error=error), \
+                        mock.patch.object(m, "update_title", side_effect=error):
+                    watcher.check()
 
 
 class RealWindows(unittest.TestCase):

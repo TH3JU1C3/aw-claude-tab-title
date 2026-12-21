@@ -7,7 +7,6 @@ from ctypes import wintypes
 from pathlib import Path
 
 import psutil
-from comtypes import COMError
 from pywinauto.controls.uiawrapper import UIAWrapper
 from pywinauto.uia_element_info import UIAElementInfo
 
@@ -86,16 +85,23 @@ def is_selected(ctrl):
         return False
 
 
-def find_tabs(win):
-    tabs = {}
-    for c in win.descendants():
+def iter_tabs(win):
+    """Yield (name, control type, wrapper) for each tab control in the window."""
+    # Not win.descendants(): it wraps every control, and raises KeyError if one
+    # disappears while being wrapped, as they do when the window closes.
+    for info in win.element_info.descendants():
         try:
-            info = c.element_info
-            if info.name in MODES and info.control_type in TAB_TYPES:
-                tabs[info.name] = c
+            name, control_type = info.name, info.control_type
+            if name not in MODES or control_type not in TAB_TYPES:
+                continue
+            tab = UIAWrapper(info)
         except Exception:
             continue
-    return tabs
+        yield name, control_type, tab
+
+
+def find_tabs(win):
+    return {name: tab for name, _, tab in iter_tabs(win)}
 
 
 def detect_mode(win):
@@ -169,12 +175,14 @@ class Watcher:
         self.last = time.monotonic()
         self.due = self.last + BACKUP_INTERVAL
         win = foreground_claude()
-        try:
-            self._follow(win.process_id() if win else None)
-            if win:
+        self._follow(win.process_id() if win else None)
+        if win:
+            try:
                 update_title(win)
-        except COMError:
-            pass  # the window closed or changed mid-check; the next check retries
+            except Exception:
+                # The window closed or changed mid-check, which can raise almost
+                # anything from the UI Automation libraries. The next check retries.
+                pass
 
     def step(self, max_wait=BACKUP_INTERVAL):
         """Wait for an event or the next due check, then check if one is due."""
@@ -206,14 +214,8 @@ def dump():
 def describe_tabs(win):
     if not win:
         return ["Foreground window is not claude.exe"]
-    lines = []
-    for c in win.descendants():
-        try:
-            info = c.element_info
-            if info.name in MODES and info.control_type in TAB_TYPES:
-                lines.append(f"{info.control_type} {info.name!r} selected = {is_selected(c)}")
-        except Exception:
-            pass
+    lines = [f"{control_type} {name!r} selected = {is_selected(tab)}"
+             for name, control_type, tab in iter_tabs(win)]
     return lines or ["No tabs found"]
 
 

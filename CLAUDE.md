@@ -53,6 +53,7 @@ Users download a single `aw-claude-tab-title.exe` from the GitHub release and pu
 - `TAB_TYPES` is deliberately narrow, so that other controls named "Claude" or "Code" don't match.
 - The app sets its own titles too (e.g. the session name), so the title has to be checked whenever it changes, not only when the mode does.
 - Event callbacks must only schedule a check, never run one: Windows can deliver events in the middle of a check. They also need the message loop in `Watcher.step` to arrive at all.
+- Controls can disappear in the middle of a check, e.g. when Claude's window is closed to the tray, and pywinauto then raises more than `COMError`. Don't use `win.descendants()`, which wraps every control and crashes on this; use `iter_tabs`.
 - Page content can fire many state events, so checks from those are limited by `CONTENT_THROTTLE`.
 - Walking the UI tree is the expensive part. Keep the tab cache and the foreground-only check so the script stays light.
 - Don't patch the app itself (`app.asar`): updates would overwrite the change.
